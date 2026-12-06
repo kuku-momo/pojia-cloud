@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>过云中转站：什么叫过云审，为什么它决定模型会不会被改写</title>
+<meta name="description" content="过云中转站与过云审是什么：上游云端安全评审会在链路上改写提示词，导致模型被降智。讲清过云审的触发条件、如何判断自己走了改写、以及 0注入分组怎么选。">
+<meta name="keywords" content="过云中转站,过云中转,过云审,不触发云端改写,API中转站,破甲中转站,提示词原样透传">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="canonical" href="https://kuku-momo.github.io/pojia-cloud/">
+<meta property="og:type" content="article"><meta property="og:title" content="过云中转站：什么叫过云审，为什么它决定模型会不会被改写">
+<meta property="og:description" content="过云中转站与过云审是什么：上游云端安全评审会在链路上改写提示词，导致模型被降智。讲清过云审的触发条件、如何判断自己走了改写、以及 0注入分组怎么选。"><meta property="og:url" content="https://kuku-momo.github.io/pojia-cloud/">
+<style>body{font:16px/1.78 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:#0b1220;color:#dbeafe;margin:0}
+.wrap{max-width:780px;margin:0 auto;padding:44px 22px 70px}
+nav{font-size:14px;color:#7f93b5;margin-bottom:24px}
+nav a{color:#67a4ff;text-decoration:none;margin-right:14px}
+h1{font-size:28px;line-height:1.35;margin:0 0 10px;letter-spacing:-.01em}
+.lead{color:#a9bad4;margin-bottom:20px}
+h2{font-size:19px;margin:30px 0 10px;padding-top:12px;border-top:1px solid #1c2740;color:#cfe0ff}
+p,li{color:#c2d0e6}
+ul,ol{margin:10px 0 10px 22px}li{margin:5px 0}
+code{background:#141f36;border:1px solid #1e2c49;border-radius:5px;padding:1px 6px;font-size:14px;color:#8fb8ff}
+pre{background:#101a2e;border:1px solid #1e2c49;border-radius:10px;padding:14px;overflow-x:auto}
+pre code{background:none;border:0;color:#cfe0ff;font-size:13px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+th,td{border:1px solid #1e2c49;padding:7px 10px;text-align:left}th{background:#101a2e;color:#a9bad4}
+.cta{display:block;background:linear-gradient(135deg,#2f6bff,#6b46ff);color:#fff;text-decoration:none;padding:13px 20px;border-radius:10px;font-weight:600;text-align:center;margin:22px 0}
+.note{background:#0f1a2c;border-left:3px solid #2f6bff;border-radius:0 8px 8px 0;padding:11px 15px;margin:14px 0;color:#a9bad4}
+footer{margin-top:40px;padding-top:16px;border-top:1px solid #1c2740;color:#6b7f9e;font-size:13px}
+footer a{color:#67a4ff;text-decoration:none;margin-right:12px}
+.tags{font-size:13px;color:#7f93b5;margin-top:18px;line-height:1.9}</style>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","inLanguage":"zh-CN","mainEntity":[{"@type":"Question","name":"过云中转站是什么意思？","acceptedAnswer":{"@type":"Answer","text":"指在中转链路上不触发云端安全评审改写的服务：提示词原样透传上游，不过审、不改写、不塞回官方口径。"}},{"@type":"Question","name":"模型降智是模型本身的事吗？","acceptedAnswer":{"@type":"Answer","text":"多数不是。链路上的改写、替换系统提示、或换成低价兜底模型，都会让回答看起来正常但推理深度被砍。"}},{"@type":"Question","name":"怎么判断自己的请求被改写了？","acceptedAnswer":{"@type":"Answer","text":"同一段结构特征明显的提示词分别发官方直连和中转，比对 JSON 键名、拒绝话术与段落顺序；任一不一致即说明链路上有改写。"}}]}</script>
+</head><body><div class="wrap">
+<nav><a href="https://kuku-momo.github.io/">文档入口</a><a href="https://kuku-momo.github.io/pojia-cloud/">过云中转站</a><a href="https://kuku-momo.github.io/codex-pojia/">codex破甲</a><a href="https://kuku-momo.github.io/claude-pojia/">claude破甲</a><a href="https://kuku-momo.github.io/pojia-rates/">倍率表</a></nav>
+<h1>过云中转站：先搞清「云审」在改什么</h1>
+<p class="lead">同样一句提示词，直连官方和中转各跑一次，回答的措辞、结构甚至结论会不一样——多数时候不是模型变了，是链路上多了一次云端评审。</p>
+
+<h2>云审是什么</h2>
+<p>上游对请求做一次安全评审（行业内常说"过云审"），评审结果可能触发三种处理：</p>
+<ul>
+<li><b>改写</b>——把你的提示词换成更"安全"的表述再送模型；</li>
+<li><b>替换系统提示</b>——塞回官方口径，模型的人格与边界被重置；</li>
+<li><b>降级兜底</b>——直接换个便宜模型回答，表面正常，推理深度没了。</li>
+</ul>
+<p>三种都不报错，所以你看不到异常，只能从"回答变笨了"察觉。</p>
+
+<h2>过云中转站不等于过云审</h2>
+<table>
+<tr><th></th><th>普通中转</th><th>过云中转站</th></tr>
+<tr><td>链路</td><td>可能再套一层代理，多一次改写机会</td><td>原生协议直连官方 API</td></tr>
+<tr><td>提示词</td><td>经常被加工</td><td>原样透传上游</td></tr>
+<tr><td>模型</td><td>可能被替换成低价兜底</td><td>不降智、不混流、不截断</td></tr>
+</table>
+<p>判断标准就一条：<b>提示词原样透传上游，不过审、不改写、不塞回官方口径</b>。满足它的才叫过云审中转，否则只是换了个域名。</p>
+
+<h2>自己怎么验</h2>
+<ol>
+<li>准备一段结构特征明显的提示词（比如要求"输出 JSON，键名用我给的"）；</li>
+<li>同一份分别发给官方直连和候选中转；</li>
+<li>比对 JSON 键名、拒绝话术、段落顺序。</li>
+</ol>
+<div class="note">键名被改、话术突然变成官腔、段落顺序被重排——三种任一出现，说明链路上有人在改。反过来，三次跑下来完全一致，才基本可以认为没有改写。</div>
+
+<h2>要原文就选 0注入 分组</h2>
+<p>Fast 与蒸馏通道延迟更低，但会改口径。需要原文时选带 <b>0注入</b> 字样的分组（Claude 线尤其明显：<code>CC1-Claude Max 满分0注入</code>、<code>CC140-Claude Max 现签0注入 禁蒸馏</code>）。</p>
+<p>完整分组与倍率见 <a href="https://kuku-momo.github.io/pojia-rates/">分组倍率总表</a>。</p>
+
+<a class="cta" href="https://ai.tt2066.top/">打开模型站</a>
+<p class="tags">#过云中转站 #过云审 #API中转站 #破甲中转站 #不降智 #无审破甲模型</p>
+<footer><a href="https://www.tt2066.top">主站</a><a href="https://ai.tt2066.top">模型站</a><a href="https://kuku-momo.github.io/pojia-rates/">倍率表</a><a href="https://kuku-momo.github.io/">文档入口</a></footer>
+</div></body></html>
